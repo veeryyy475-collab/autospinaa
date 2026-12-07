@@ -130,6 +130,28 @@ jobs:
                   p.x = 0;
                   p.y = 100;
                   wm.addView(panel, p);
+                                    info.setPadding(30, 30, 30, 30);
+                  float[] s = new float[4];
+                  info.setOnTouchListener((v, e) -> {
+                      if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                          s[0] = e.getRawX() - p.x;
+                          s[1] = e.getRawY() - p.y;
+                          s[2] = e.getRawX();
+                          s[3] = e.getRawY();
+                      } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                          p.x = (int) (e.getRawX() - s[0]);
+                          p.y = (int) (e.getRawY() - s[1]);
+                          wm.updateViewLayout(panel, p);
+                      } else if (e.getAction() == MotionEvent.ACTION_UP
+                              && Math.abs(e.getRawX() - s[2]) < 20
+                              && Math.abs(e.getRawY() - s[3]) < 20) {
+                          for (int i = 1; i < panel.getChildCount(); i++) {
+                              View c = panel.getChildAt(i);
+                              c.setVisibility(c.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+                          }
+                      }
+                      return true;
+                  });
 
                   dot = new View(this);
                   GradientDrawable g = new GradientDrawable();

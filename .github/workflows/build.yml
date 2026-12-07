@@ -1,1 +1,252 @@
 : github/workflows/ build.yml
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Create project
+        run: |
+          cat > settings.gradle <<'END_OF_FILE'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "AutoSpin"
+          include ":app"
+          END_OF_FILE
+          mkdir -p app
+          cat > app/build.gradle <<'END_OF_FILE'
+          plugins { id "com.android.application" version "8.5.2" }
+          android {
+              namespace "my.autospin"
+              compileSdk 34
+              defaultConfig { applicationId "my.autospin"; minSdk 26; targetSdk 34; versionCode 1; versionName "1.0" }
+          }
+          END_OF_FILE
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'END_OF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="AutoSpin">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".SpinService" android:exported="false"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data android:name="android.accessibilityservice" android:resource="@xml/spin" />
+                  </service>
+              </application>
+          </manifest>
+          END_OF_FILE
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/spin.xml <<'END_OF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canPerformGestures="true" />
+          END_OF_FILE
+          mkdir -p app/src/main/java/my/autospin
+          cat > app/src/main/java/my/autospin/MainActivity.java <<'END_OF_FILE'
+          package my.autospin;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.Button;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  Button b = new Button(this);
+                  b.setText("Включить AutoSpin в специальных возможностях");
+                  b.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+                  setContentView(b);
+              }
+          }
+          END_OF_FILE
+          mkdir -p app/src/main/java/my/autospin
+          cat > app/src/main/java/my/autospin/SpinService.java <<'END_OF_FILE'
+          package my.autospin;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.accessibilityservice.GestureDescription;
+          import android.graphics.Color;
+          import android.graphics.Path;
+          import android.graphics.PixelFormat;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          public class SpinService extends AccessibilityService {
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private WindowManager wm;
+              private LinearLayout panel;
+              private View dot;
+              private WindowManager.LayoutParams dotParams;
+              private TextView info;
+              private Button toggle;
+              private boolean running = false;
+              private int run = 0;
+              private double speed = 1.0;
+              private float radius = 150, cx, cy;
+
+              @Override
+              protected void onServiceConnected() {
+                  wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                  panel = new LinearLayout(this);
+                  panel.setOrientation(LinearLayout.VERTICAL);
+                  panel.setBackgroundColor(0xCC000000);
+                  info = new TextView(this);
+                  info.setTextColor(Color.WHITE);
+                  panel.addView(info);
+                  toggle = button("Старт", () -> { if (running) stop(); else start(); });
+                  button("Быстрее", () -> { speed = Math.min(1000, speed * 1.25); show(); });
+                  button("Медленнее", () -> { speed = Math.max(0.02, speed / 1.25); show(); });
+                  button("Круг +", () -> { radius += 20; show(); });
+                  button("Круг -", () -> { radius = Math.max(20, radius - 20); show(); });
+                  button("Выключить", () -> { stop(); disableSelf(); });
+                  WindowManager.LayoutParams p = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT);
+                  p.x = 0;
+                  p.y = 100;
+                  wm.addView(panel, p);
+
+                  dot = new View(this);
+                  GradientDrawable g = new GradientDrawable();
+                  g.setShape(GradientDrawable.OVAL);
+                  g.setColor(0x99FF0055);
+                  dot.setBackground(g);
+                  dotParams = params(90, 90);
+                  dotParams.x = 500;
+                  dotParams.y = 800;
+                  dot.setOnTouchListener((v, e) -> {
+                      if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                          dotParams.x = (int) e.getRawX() - 45;
+                          dotParams.y = (int) e.getRawY() - 45;
+                          wm.updateViewLayout(dot, dotParams);
+                      }
+                      return true;
+                  });
+                  wm.addView(dot, dotParams);
+                  show();
+              }
+
+              private Button button(String text, Runnable action) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setOnClickListener(v -> action.run());
+                  panel.addView(b);
+                  return b;
+              }
+
+              private WindowManager.LayoutParams params(int w, int h) {
+                  WindowManager.LayoutParams p = new WindowManager.LayoutParams(w, h,
+                          WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                          PixelFormat.TRANSLUCENT);
+                  p.gravity = Gravity.TOP | Gravity.LEFT;
+                  return p;
+              }
+
+              private void show() {
+                  info.setText(String.format("%.2f об/с  R=%.0f", speed, radius));
+              }
+
+              private void dotTouchable(boolean yes) {
+                  if (yes) dotParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                  else dotParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                  wm.updateViewLayout(dot, dotParams);
+              }
+
+              private void start() {
+                  int[] at = new int[2];
+                  dot.getLocationOnScreen(at);
+                  cx = at[0] + 45;
+                  cy = at[1] + 45;
+                  running = true;
+                  toggle.setText("Стоп");
+                  dotTouchable(false);
+                  int id = ++run;
+                  handler.postDelayed(() -> spin(id, null), 300);
+              }
+
+              private void stop() {
+                  if (!running) return;
+                  running = false;
+                  toggle.setText("Старт");
+                  dotTouchable(true);
+              }
+
+              private void spin(int id, GestureDescription.StrokeDescription previous) {
+                  if (id != run) return;
+                  if (!running && previous == null) return;
+                  float r = Math.max(1, Math.min(radius, Math.min(cx, cy)));
+                  boolean more = running;
+                  Path path = new Path();
+                  // круг начинается и кончается в одной точке (cx + r, cy)
+                  path.moveTo(cx + r, cy);
+                  long time = Math.max(1, Math.min(50000, Math.round(1000 / speed)));
+                  if (more) {
+                      path.arcTo(cx - r, cy - r, cx + r, cy + r, 0, 180, false);
+                      path.arcTo(cx - r, cy - r, cx + r, cy + r, 180, 180, false);
+                  } else {
+                      path.lineTo(cx + r, cy + 1);
+                      time = 1;
+                  }
+                  // один непрерывный палец: каждый круг продолжает предыдущий
+                  GestureDescription.StrokeDescription stroke = previous == null
+                          ? new GestureDescription.StrokeDescription(path, 0, time, more)
+                          : previous.continueStroke(path, 0, time, more);
+                  GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
+                  boolean sent = dispatchGesture(gesture, new GestureResultCallback() {
+                      @Override
+                      public void onCompleted(GestureDescription d) {
+                          if (more) spin(id, stroke);
+                      }
+                      @Override
+                      public void onCancelled(GestureDescription d) {
+                          handler.postDelayed(() -> spin(id, null), 500);
+                      }
+                  }, null);
+                  if (!sent) stop();
+              }
+
+              @Override public void onAccessibilityEvent(AccessibilityEvent event) {}
+              @Override public void onInterrupt() { stop(); }
+
+              @Override
+              public void onDestroy() {
+                  running = false;
+                  run++;
+                  if (panel != null) wm.removeView(panel);
+                  if (dot != null) wm.removeView(dot);
+                  super.onDestroy();
+              }
+          }
+          END_OF_FILE
+      - run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AutoSpin
+          path: app/build/outputs/apk/debug/app-debug.apk

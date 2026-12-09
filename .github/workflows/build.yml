@@ -130,7 +130,7 @@ jobs:
                   p.x = 0;
                   p.y = 100;
                   wm.addView(panel, p);
-                                    info.setPadding(30, 30, 30, 30);
+                  info.setPadding(30, 30, 30, 30);
                   float[] s = new float[4];
                   info.setOnTouchListener((v, e) -> {
                       if (e.getAction() == MotionEvent.ACTION_DOWN) {
@@ -226,7 +226,12 @@ jobs:
                   boolean more = running;
                   Path path = new Path();
                   // круг начинается и кончается в одной точке (cx + r, cy)
-                  if (previous == null) { path.moveTo(cx, cy); path.lineTo(cx + r, cy); } else { path.moveTo(cx + r, cy);
+                  if (previous == null) {
+                      path.moveTo(cx, cy);
+                      path.lineTo(cx + r, cy);
+                  } else {
+                      path.moveTo(cx + r, cy);
+                  }
                   long time = Math.max(1, Math.min(50000, Math.round(1000 / speed)));
                   if (more) {
                       path.arcTo(cx - r, cy - r, cx + r, cy + r, 0, 180, false);

@@ -83,12 +83,14 @@ jobs:
 
           import android.accessibilityservice.AccessibilityService;
           import android.accessibilityservice.GestureDescription;
+          import android.content.SharedPreferences;
           import android.graphics.Color;
           import android.graphics.Path;
           import android.graphics.PixelFormat;
           import android.graphics.drawable.GradientDrawable;
           import android.os.Handler;
           import android.os.Looper;
+          import android.util.DisplayMetrics;
           import android.view.Gravity;
           import android.view.MotionEvent;
           import android.view.View;
@@ -100,55 +102,68 @@ jobs:
 
           public class SpinService extends AccessibilityService {
               private final Handler handler = new Handler(Looper.getMainLooper());
+              private SharedPreferences prefs;
               private WindowManager wm;
               private LinearLayout panel;
+              private WindowManager.LayoutParams panelParams;
               private View dot;
               private WindowManager.LayoutParams dotParams;
               private TextView info;
               private Button toggle;
               private boolean running = false;
               private int run = 0;
-              private double speed = 1.0;
-              private float radius = 150, cx, cy;
+              private double speed = 3.0;
+              private double angle = 0;
+              private float radius = 60, cx, cy;
 
               @Override
               protected void onServiceConnected() {
+                  prefs = getSharedPreferences("autospin", MODE_PRIVATE);
+                  speed = prefs.getFloat("speed", 3f);
+                  radius = prefs.getFloat("radius", 60f);
                   wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+
                   panel = new LinearLayout(this);
                   panel.setOrientation(LinearLayout.VERTICAL);
-                  panel.setBackgroundColor(0xCC000000);
+                  panel.setBackgroundColor(0xAA000000);
                   info = new TextView(this);
                   info.setTextColor(Color.WHITE);
+                  info.setTextSize(12);
+                  info.setPadding(24, 20, 24, 20);
                   panel.addView(info);
-                  toggle = button("Старт", () -> { if (running) stop(); else start(); });
-                  button("Быстрее", () -> { speed = Math.min(1000, speed * 1.25); show(); });
-                  button("Медленнее", () -> { speed = Math.max(0.02, speed / 1.25); show(); });
-                  button("Круг +", () -> { radius += 20; show(); });
-                  button("Круг -", () -> { radius = Math.max(20, radius - 20); show(); });
-                  button("Выключить", () -> { stop(); disableSelf(); });
-                  WindowManager.LayoutParams p = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT);
-                  p.x = 0;
-                  p.y = 100;
-                  wm.addView(panel, p);
-                  info.setPadding(30, 30, 30, 30);
-                  float[] s = new float[4];
+
+                  toggle = mk("Старт", () -> { if (running) stop(); else start(); });
+                  Button faster = mk("Быстрее", () -> { speed = Math.min(1000, speed * 1.25); changed(); });
+                  Button slower = mk("Медленнее", () -> { speed = Math.max(0.02, speed / 1.25); changed(); });
+                  Button bigger = mk("Круг +", () -> { radius += 10; changed(); });
+                  Button smaller = mk("Круг -", () -> { radius = Math.max(10, radius - 10); changed(); });
+                  Button off = mk("Выкл", () -> { stop(); disableSelf(); });
+                  row(toggle, faster, slower);
+                  row(bigger, smaller, off);
+
+                  panelParams = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT);
+                  panelParams.x = prefs.getInt("px", 0);
+                  panelParams.y = prefs.getInt("py", 20);
+                  wm.addView(panel, panelParams);
+
+                  // меню двигается за строку со скоростью, короткое нажатие сворачивает кнопки
+                  final float[] s = new float[4];
                   info.setOnTouchListener((v, e) -> {
-                      if (e.getAction() == MotionEvent.ACTION_DOWN) {
-                          s[0] = e.getRawX() - p.x;
-                          s[1] = e.getRawY() - p.y;
+                      int a = e.getAction();
+                      if (a == MotionEvent.ACTION_DOWN) {
+                          s[0] = e.getRawX() - panelParams.x;
+                          s[1] = e.getRawY() - panelParams.y;
                           s[2] = e.getRawX();
                           s[3] = e.getRawY();
-                      } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
-                          p.x = (int) (e.getRawX() - s[0]);
-                          p.y = (int) (e.getRawY() - s[1]);
-                          wm.updateViewLayout(panel, p);
-                      } else if (e.getAction() == MotionEvent.ACTION_UP
-                              && Math.abs(e.getRawX() - s[2]) < 20
-                              && Math.abs(e.getRawY() - s[3]) < 20) {
-                          for (int i = 1; i < panel.getChildCount(); i++) {
-                              View c = panel.getChildAt(i);
-                              c.setVisibility(c.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+                      } else if (a == MotionEvent.ACTION_MOVE) {
+                          panelParams.x = (int) (e.getRawX() - s[0]);
+                          panelParams.y = (int) (e.getRawY() - s[1]);
+                          wm.updateViewLayout(panel, panelParams);
+                      } else if (a == MotionEvent.ACTION_UP) {
+                          if (Math.abs(e.getRawX() - s[2]) < 20 && Math.abs(e.getRawY() - s[3]) < 20) {
+                              toggleMenu();
                           }
+                          save();
                       }
                       return true;
                   });
@@ -159,13 +174,19 @@ jobs:
                   g.setColor(0x99FF0055);
                   dot.setBackground(g);
                   dotParams = params(90, 90);
-                  dotParams.x = 500;
-                  dotParams.y = 800;
+                  // по умолчанию точка стоит на левом джойстике (экран 2340x1080, ландшафт)
+                  DisplayMetrics dm = getResources().getDisplayMetrics();
+                  int big = Math.max(dm.widthPixels, dm.heightPixels);
+                  int small = Math.min(dm.widthPixels, dm.heightPixels);
+                  dotParams.x = prefs.getInt("dx", (int) (big * 0.218) - 45);
+                  dotParams.y = prefs.getInt("dy", (int) (small * 0.847) - 45);
                   dot.setOnTouchListener((v, e) -> {
                       if (e.getAction() == MotionEvent.ACTION_MOVE) {
                           dotParams.x = (int) e.getRawX() - 45;
                           dotParams.y = (int) e.getRawY() - 45;
                           wm.updateViewLayout(dot, dotParams);
+                      } else if (e.getAction() == MotionEvent.ACTION_UP) {
+                          save();
                       }
                       return true;
                   });
@@ -173,12 +194,34 @@ jobs:
                   show();
               }
 
-              private Button button(String text, Runnable action) {
+              private Button mk(String text, Runnable action) {
                   Button b = new Button(this);
                   b.setText(text);
+                  b.setAllCaps(false);
+                  b.setTextSize(11);
+                  b.setMinHeight(0);
+                  b.setMinimumHeight(0);
+                  b.setMinWidth(0);
+                  b.setMinimumWidth(0);
+                  b.setPadding(22, 6, 22, 6);
                   b.setOnClickListener(v -> action.run());
-                  panel.addView(b);
                   return b;
+              }
+
+              private void row(Button... buttons) {
+                  LinearLayout r = new LinearLayout(this);
+                  r.setOrientation(LinearLayout.HORIZONTAL);
+                  for (Button b : buttons) {
+                      r.addView(b, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, 84));
+                  }
+                  panel.addView(r);
+              }
+
+              private void toggleMenu() {
+                  for (int i = 1; i < panel.getChildCount(); i++) {
+                      View c = panel.getChildAt(i);
+                      c.setVisibility(c.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+                  }
               }
 
               private WindowManager.LayoutParams params(int w, int h) {
@@ -194,6 +237,23 @@ jobs:
                   info.setText(String.format("%.2f об/с  R=%.0f", speed, radius));
               }
 
+              private void changed() {
+                  show();
+                  save();
+              }
+
+              private void save() {
+                  if (prefs == null || panelParams == null || dotParams == null) return;
+                  prefs.edit()
+                          .putFloat("speed", (float) speed)
+                          .putFloat("radius", radius)
+                          .putInt("px", panelParams.x)
+                          .putInt("py", panelParams.y)
+                          .putInt("dx", dotParams.x)
+                          .putInt("dy", dotParams.y)
+                          .apply();
+              }
+
               private void dotTouchable(boolean yes) {
                   if (yes) dotParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
                   else dotParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
@@ -205,9 +265,11 @@ jobs:
                   dot.getLocationOnScreen(at);
                   cx = at[0] + 45;
                   cy = at[1] + 45;
+                  angle = 0;
                   running = true;
                   toggle.setText("Стоп");
                   dotTouchable(false);
+                  save();
                   int id = ++run;
                   handler.postDelayed(() -> spin(id, null), 300);
               }
@@ -219,28 +281,47 @@ jobs:
                   dotTouchable(true);
               }
 
+              private float pointX(double deg, float r) {
+                  return (float) (cx + r * Math.cos(Math.toRadians(deg)));
+              }
+
+              private float pointY(double deg, float r) {
+                  return (float) (cy + r * Math.sin(Math.toRadians(deg)));
+              }
+
               private void spin(int id, GestureDescription.StrokeDescription previous) {
                   if (id != run) return;
                   if (!running && previous == null) return;
                   float r = Math.max(1, Math.min(radius, Math.min(cx, cy)));
                   boolean more = running;
+                  double from = angle;
                   Path path = new Path();
-                  // круг начинается и кончается в одной точке (cx + r, cy)
+                  // новое касание всегда начинается в центре круга, это центр джойстика
                   if (previous == null) {
                       path.moveTo(cx, cy);
-                      path.lineTo(cx + r, cy);
+                      path.lineTo(pointX(from, r), pointY(from, r));
                   } else {
-                      path.moveTo(cx + r, cy);
+                      path.moveTo(pointX(from, r), pointY(from, r));
                   }
-                  long time = Math.max(1, Math.min(50000, Math.round(1000 / speed)));
+                  long time;
                   if (more) {
-                      path.arcTo(cx - r, cy - r, cx + r, cy + r, 0, 180, false);
-                      path.arcTo(cx - r, cy - r, cx + r, cy + r, 180, 180, false);
+                      // один отрезок пути примерно на 0,6 секунды: меньше стыков и быстрый отклик на кнопки
+                      double sweep = Math.min(7200, 360.0 * speed * 0.6);
+                      time = Math.max(1, Math.round(sweep / 360.0 / speed * 1000));
+                      double left = sweep;
+                      double a = from;
+                      while (left > 0.001) {
+                          double seg = Math.min(180, left);
+                          path.arcTo(cx - r, cy - r, cx + r, cy + r, (float) a, (float) seg, false);
+                          a += seg;
+                          left -= seg;
+                      }
+                      angle = a % 360;
                   } else {
-                      path.lineTo(cx + r, cy + 1);
+                      path.lineTo(pointX(from, r), pointY(from, r) + 1);
                       time = 1;
                   }
-                  // один непрерывный палец: каждый круг продолжает предыдущий
+                  // один непрерывный палец: каждый отрезок продолжает предыдущий
                   GestureDescription.StrokeDescription stroke = previous == null
                           ? new GestureDescription.StrokeDescription(path, 0, time, more)
                           : previous.continueStroke(path, 0, time, more);
@@ -265,6 +346,7 @@ jobs:
               public void onDestroy() {
                   running = false;
                   run++;
+                  save();
                   if (panel != null) wm.removeView(panel);
                   if (dot != null) wm.removeView(dot);
                   super.onDestroy();

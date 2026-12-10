@@ -117,7 +117,8 @@ jobs:
               private float radius = 60, cx, cy;
               private final java.util.Random rnd = new java.util.Random();
               private boolean walkMode = false;
-              private boolean holdNext = false;
+              private long legLeft = 0;
+              private int legs = 0;
               private double walkAngle = 0;
               private double walkHz = 1.5;
               private float walkRadius = 100;
@@ -307,7 +308,8 @@ jobs:
                   cy = at[1] + 45;
                   angle = 0;
                   walkAngle = rnd.nextDouble() * 360;
-                  holdNext = false;
+                  legLeft = 0;
+                  legs = 0;
                   posX = 0;
                   posY = 0;
                   running = true;
@@ -316,7 +318,7 @@ jobs:
                   save();
                   int id = ++run;
                   handler.postDelayed(() -> {
-                      if (walkMode) walk(id, null);
+                      if (walkMode) walkLeg(id);
                       else spin(id, null);
                   }, 300);
               }
@@ -325,7 +327,17 @@ jobs:
                   if (!running) return;
                   running = false;
                   toggle.setText("Старт");
+                  if (walkMode) releaseWalk();
                   dotTouchable(true);
+              }
+
+              // короткое касание в центре: отменяет идущее касание и отпускает джойстик
+              private void releaseWalk() {
+                  Path p = new Path();
+                  p.moveTo(cx, cy);
+                  p.lineTo(cx, cy + 1);
+                  GestureDescription.StrokeDescription st = new GestureDescription.StrokeDescription(p, 0, 1, false);
+                  dispatchGesture(new GestureDescription.Builder().addStroke(st).build(), null, null);
               }
 
               private float pointX(double deg, float r) {
@@ -386,65 +398,54 @@ jobs:
                   if (!sent) stop();
               }
 
-              // режим "ходьба как у ИИ": ровно идёт в одну сторону, потом резко меняет направление
-              private void walk(int id, GestureDescription.StrokeDescription previous) {
-                  if (id != run) return;
-                  if (!running && previous == null) return;
+              // режим "ходьба как у ИИ": каждая "нога" это отдельное касание из центра джойстика.
+              // Цепочек из склеенных отрезков нет, поэтому палец не может зависнуть.
+              private void walkLeg(int id) {
+                  if (id != run || !running) return;
                   float r = Math.max(1, Math.min(walkRadius, Math.min(cx, cy)));
-                  boolean more = running;
-                  boolean hold = holdNext && previous != null;
-                  Path path = new Path();
-                  long time;
-                  if (!more) {
-                      path.moveTo(pointX(walkAngle, r), pointY(walkAngle, r));
-                      path.lineTo(pointX(walkAngle, r), pointY(walkAngle, r) + 1);
-                      time = 1;
-                  } else if (previous == null) {
-                      // новое касание: из центра джойстика сразу в сторону движения
-                      path.moveTo(cx, cy);
-                      path.lineTo(pointX(walkAngle, r), pointY(walkAngle, r));
-                      time = 50;
-                  } else if (hold) {
-                      // идём прямо случайное время
-                      time = Math.max(60, Math.round(1000.0 / walkHz * (0.5 + rnd.nextDouble())));
-                      // запоминаем, куда ушли (по секундам ходьбы)
-                      posX += Math.cos(Math.toRadians(walkAngle)) * time / 1000.0;
-                      posY += Math.sin(Math.toRadians(walkAngle)) * time / 1000.0;
-                      path.moveTo(pointX(walkAngle, r), pointY(walkAngle, r));
-                      path.lineTo(pointX(walkAngle, r) + 0.5f, pointY(walkAngle, r));
-                  } else {
-                      // резкий поворот на 50-180 градусов в случайную сторону
-                      double delta = (rnd.nextBoolean() ? 1 : -1) * (50 + rnd.nextDouble() * 130);
-                      if (Math.hypot(posX, posY) > LEASH) {
-                          // ушли далеко: поворачиваем примерно в сторону старта
-                          double home = Math.toDegrees(Math.atan2(-posY, -posX));
-                          double want = home + (rnd.nextDouble() - 0.5) * 80;
-                          delta = ((want - walkAngle) % 360 + 540) % 360 - 180;
-                          if (Math.abs(delta) < 15) delta = (rnd.nextBoolean() ? 1 : -1) * 15;
-                      }
-                      path.moveTo(pointX(walkAngle, r), pointY(walkAngle, r));
-                      path.arcTo(cx - r, cy - r, cx + r, cy + r, (float) walkAngle, (float) delta, false);
-                      walkAngle = ((walkAngle + delta) % 360 + 360) % 360;
-                      time = Math.max(30, Math.round(Math.abs(delta) / 3));
-                  }
-                  GestureDescription.StrokeDescription stroke = previous == null
-                          ? new GestureDescription.StrokeDescription(path, 0, time, more)
-                          : previous.continueStroke(path, 0, time, more);
-                  GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
-                  boolean sent = dispatchGesture(gesture, new GestureResultCallback() {
-                      @Override
-                      public void onCompleted(GestureDescription d) {
-                          if (more) {
-                              holdNext = !hold;
-                              walk(id, stroke);
+                  if (legLeft <= 0) {
+                      if (legs > 0) {
+                          // резкая смена направления на 50-180 градусов
+                          double delta = (rnd.nextBoolean() ? 1 : -1) * (50 + rnd.nextDouble() * 130);
+                          if (Math.hypot(posX, posY) > LEASH) {
+                              // ушли далеко: поворачиваем примерно в сторону старта
+                              double home = Math.toDegrees(Math.atan2(-posY, -posX));
+                              double want = home + (rnd.nextDouble() - 0.5) * 80;
+                              delta = ((want - walkAngle) % 360 + 540) % 360 - 180;
+                              if (Math.abs(delta) < 15) delta = (rnd.nextBoolean() ? 1 : -1) * 15;
                           }
+                          walkAngle = ((walkAngle + delta) % 360 + 360) % 360;
                       }
-                      @Override
-                      public void onCancelled(GestureDescription d) {
-                          handler.postDelayed(() -> walk(id, null), 500);
-                      }
-                  }, null);
-                  if (!sent) stop();
+                      // сколько миллисекунд идём в этом направлении
+                      legLeft = Math.max(200, Math.round(1000.0 / walkHz * (0.5 + rnd.nextDouble())));
+                  }
+                  legs++;
+                  // длинную ногу режем на куски по 1,5 секунды, направление остаётся тем же
+                  long d = legLeft > 1650 ? 1500 : legLeft;
+                  legLeft -= d;
+                  posX += Math.cos(Math.toRadians(walkAngle)) * d / 1000.0;
+                  posY += Math.sin(Math.toRadians(walkAngle)) * d / 1000.0;
+
+                  float ex = pointX(walkAngle, r);
+                  float ey = pointY(walkAngle, r);
+                  float bx = cx + (ex - cx) * 0.7f;
+                  float by = cy + (ey - cy) * 0.7f;
+                  Path path = new Path();
+                  path.moveTo(cx, cy);
+                  path.lineTo(ex, ey);
+                  // быстрый разгон (около 60 мс), дальше палец ходит туда-сюда вдоль того же луча,
+                  // направление не меняется, а время касания растягивается до нужного
+                  int n = (int) Math.max(0, Math.min(120, Math.round((d / 60.0 - 1) / 0.3)));
+                  for (int i = 0; i < n; i++) {
+                      if (i % 2 == 0) path.lineTo(bx, by);
+                      else path.lineTo(ex, ey);
+                  }
+                  GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(path, 0, d, false);
+                  GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
+                  boolean sent = dispatchGesture(gesture, null, null);
+                  // следующая нога стартует чуть раньше конца этой: новая отменяет старую без паузы
+                  long wait = sent ? Math.max(50, d - 40) : 200;
+                  handler.postDelayed(() -> walkLeg(id), wait);
               }
 
               @Override public void onAccessibilityEvent(AccessibilityEvent event) {}

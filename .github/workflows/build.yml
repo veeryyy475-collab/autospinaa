@@ -121,6 +121,9 @@ jobs:
               private double walkAngle = 0;
               private double walkHz = 1.5;
               private float walkRadius = 100;
+              // сколько секунд ходьбы можно уйти от старта, дальше бот сам возвращается
+              private static final double LEASH = 2.5;
+              private double posX = 0, posY = 0;
               private Button modeBtn;
 
               @Override
@@ -305,6 +308,8 @@ jobs:
                   angle = 0;
                   walkAngle = rnd.nextDouble() * 360;
                   holdNext = false;
+                  posX = 0;
+                  posY = 0;
                   running = true;
                   toggle.setText("Стоп");
                   dotTouchable(false);
@@ -402,11 +407,21 @@ jobs:
                   } else if (hold) {
                       // идём прямо случайное время
                       time = Math.max(60, Math.round(1000.0 / walkHz * (0.5 + rnd.nextDouble())));
+                      // запоминаем, куда ушли (по секундам ходьбы)
+                      posX += Math.cos(Math.toRadians(walkAngle)) * time / 1000.0;
+                      posY += Math.sin(Math.toRadians(walkAngle)) * time / 1000.0;
                       path.moveTo(pointX(walkAngle, r), pointY(walkAngle, r));
                       path.lineTo(pointX(walkAngle, r) + 0.5f, pointY(walkAngle, r));
                   } else {
                       // резкий поворот на 50-180 градусов в случайную сторону
                       double delta = (rnd.nextBoolean() ? 1 : -1) * (50 + rnd.nextDouble() * 130);
+                      if (Math.hypot(posX, posY) > LEASH) {
+                          // ушли далеко: поворачиваем примерно в сторону старта
+                          double home = Math.toDegrees(Math.atan2(-posY, -posX));
+                          double want = home + (rnd.nextDouble() - 0.5) * 80;
+                          delta = ((want - walkAngle) % 360 + 540) % 360 - 180;
+                          if (Math.abs(delta) < 15) delta = (rnd.nextBoolean() ? 1 : -1) * 15;
+                      }
                       path.moveTo(pointX(walkAngle, r), pointY(walkAngle, r));
                       path.arcTo(cx - r, cy - r, cx + r, cy + r, (float) walkAngle, (float) delta, false);
                       walkAngle = ((walkAngle + delta) % 360 + 360) % 360;

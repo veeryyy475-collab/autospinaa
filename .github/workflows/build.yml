@@ -101,7 +101,17 @@ jobs:
           import android.widget.TextView;
 
           public class SpinService extends AccessibilityService {
+              private static final int CIRCLE = 0, WALK = 1, DANCE = 2, ORBIT = 3;
+              private static final String[] MODE_NAMES = {"Круг", "Ходьба", "Танец", "Орбита"};
+              private static final String[] SHAPE_NAMES = {"Квадрат", "Треугольник", "Звезда", "Восьмёрка", "Сердце"};
+              // сколько секунд ходьбы можно уйти от старта, дальше бот сам возвращается
+              private static final double LEASH = 2.5;
+              // на каждое новое касание уходит около 140 мс, их добавляем к каждой ноге танца
+              private static final long LEG_OVERHEAD = 140;
+              private static final long MIN_LEG = 250;
+
               private final Handler handler = new Handler(Looper.getMainLooper());
+              private final java.util.Random rnd = new java.util.Random();
               private SharedPreferences prefs;
               private WindowManager wm;
               private LinearLayout panel;
@@ -109,32 +119,45 @@ jobs:
               private View dot;
               private WindowManager.LayoutParams dotParams;
               private TextView info;
-              private Button toggle;
+              private Button toggle, modeBtn, shapeBtn, dirBtn;
               private boolean running = false;
               private int run = 0;
+              private int mode = CIRCLE;
+              private float cx, cy;
+
+              // режим "Круг"
               private double speed = 3.0;
               private double angle = 0;
-              private float radius = 60, cx, cy;
-              private final java.util.Random rnd = new java.util.Random();
-              private boolean walkMode = false;
+              private float radius = 60;
+              // режим "Ходьба"
               private long legLeft = 0;
               private int legs = 0;
               private double walkAngle = 0;
               private double walkHz = 1.5;
               private float walkRadius = 100;
-              // сколько секунд ходьбы можно уйти от старта, дальше бот сам возвращается
-              private static final double LEASH = 2.5;
               private double posX = 0, posY = 0;
-              private Button modeBtn;
+              // режим "Танец"
+              private int shape = 0;
+              private int danceIdx = 0;
+              private double danceMs = 450;
+              // режим "Орбита"
+              private double orbitSpeed = 0.2;
+              private float orbitRadius = 100;
+              private int orbitDir = 1;
 
               @Override
               protected void onServiceConnected() {
                   prefs = getSharedPreferences("autospin", MODE_PRIVATE);
+                  mode = prefs.getInt("mode", CIRCLE);
                   speed = prefs.getFloat("speed", 3f);
                   radius = prefs.getFloat("radius", 60f);
-                  walkMode = prefs.getBoolean("walk", false);
                   walkHz = prefs.getFloat("walkhz", 1.5f);
                   walkRadius = prefs.getFloat("walkr", 100f);
+                  shape = prefs.getInt("shape", 0);
+                  danceMs = prefs.getFloat("dancems", 450f);
+                  orbitSpeed = prefs.getFloat("orbitspeed", 0.2f);
+                  orbitRadius = prefs.getFloat("orbitr", 100f);
+                  orbitDir = prefs.getInt("orbitdir", 1);
                   wm = (WindowManager) getSystemService(WINDOW_SERVICE);
 
                   panel = new LinearLayout(this);
@@ -148,35 +171,53 @@ jobs:
 
                   toggle = mk("Старт", () -> { if (running) stop(); else start(); });
                   Button faster = mk("Быстрее", () -> {
-                      if (walkMode) walkHz = Math.min(10, walkHz * 1.25);
+                      if (mode == WALK) walkHz = Math.min(10, walkHz * 1.25);
+                      else if (mode == DANCE) danceMs = Math.max(100, danceMs / 1.25);
+                      else if (mode == ORBIT) orbitSpeed = Math.min(2, orbitSpeed * 1.25);
                       else speed = Math.min(1000, speed * 1.25);
                       changed();
                   });
                   Button slower = mk("Медленнее", () -> {
-                      if (walkMode) walkHz = Math.max(0.1, walkHz / 1.25);
+                      if (mode == WALK) walkHz = Math.max(0.1, walkHz / 1.25);
+                      else if (mode == DANCE) danceMs = Math.min(3000, danceMs * 1.25);
+                      else if (mode == ORBIT) orbitSpeed = Math.max(0.02, orbitSpeed / 1.25);
                       else speed = Math.max(0.02, speed / 1.25);
                       changed();
                   });
                   Button bigger = mk("Круг +", () -> {
-                      if (walkMode) walkRadius += 10;
+                      if (mode == WALK || mode == DANCE) walkRadius += 10;
+                      else if (mode == ORBIT) orbitRadius += 10;
                       else radius += 10;
                       changed();
                   });
                   Button smaller = mk("Круг -", () -> {
-                      if (walkMode) walkRadius = Math.max(20, walkRadius - 10);
+                      if (mode == WALK || mode == DANCE) walkRadius = Math.max(20, walkRadius - 10);
+                      else if (mode == ORBIT) orbitRadius = Math.max(20, orbitRadius - 10);
                       else radius = Math.max(10, radius - 10);
                       changed();
                   });
                   Button off = mk("Выкл", () -> { stop(); disableSelf(); });
-                  modeBtn = mk(walkMode ? "Режим: Ходьба" : "Режим: Круг", () -> {
+                  modeBtn = mk("Режим: " + MODE_NAMES[mode], () -> {
                       stop();
-                      walkMode = !walkMode;
-                      modeBtn.setText(walkMode ? "Режим: Ходьба" : "Режим: Круг");
+                      mode = (mode + 1) % MODE_NAMES.length;
+                      modeBtn.setText("Режим: " + MODE_NAMES[mode]);
+                      changed();
+                  });
+                  shapeBtn = mk("Фигура: " + SHAPE_NAMES[shape], () -> {
+                      shape = (shape + 1) % SHAPE_NAMES.length;
+                      danceIdx = 0;
+                      shapeBtn.setText("Фигура: " + SHAPE_NAMES[shape]);
+                      changed();
+                  });
+                  dirBtn = mk(orbitDir > 0 ? "По часовой" : "Против часовой", () -> {
+                      orbitDir = -orbitDir;
+                      dirBtn.setText(orbitDir > 0 ? "По часовой" : "Против часовой");
                       changed();
                   });
                   row(toggle, faster, slower);
                   row(bigger, smaller, off);
                   row(modeBtn);
+                  row(shapeBtn, dirBtn);
 
                   panelParams = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT);
                   panelParams.x = prefs.getInt("px", 0);
@@ -271,8 +312,12 @@ jobs:
               }
 
               private void show() {
-                  if (walkMode) info.setText(String.format("ХОДЬБА %.2f смен/с  R=%.0f", walkHz, walkRadius));
-                  else info.setText(String.format("%.2f об/с  R=%.0f", speed, radius));
+                  String t;
+                  if (mode == WALK) t = String.format("ХОДЬБА %.2f смен/с  R=%.0f", walkHz, walkRadius);
+                  else if (mode == DANCE) t = String.format("ТАНЕЦ %s  %.0f мс  R=%.0f", SHAPE_NAMES[shape], danceMs, walkRadius);
+                  else if (mode == ORBIT) t = String.format("ОРБИТА %.2f об/с  R=%.0f", orbitSpeed, orbitRadius);
+                  else t = String.format("%.2f об/с  R=%.0f", speed, radius);
+                  info.setText(t);
               }
 
               private void changed() {
@@ -283,15 +328,20 @@ jobs:
               private void save() {
                   if (prefs == null || panelParams == null || dotParams == null) return;
                   prefs.edit()
+                          .putInt("mode", mode)
                           .putFloat("speed", (float) speed)
                           .putFloat("radius", radius)
+                          .putFloat("walkhz", (float) walkHz)
+                          .putFloat("walkr", walkRadius)
+                          .putInt("shape", shape)
+                          .putFloat("dancems", (float) danceMs)
+                          .putFloat("orbitspeed", (float) orbitSpeed)
+                          .putFloat("orbitr", orbitRadius)
+                          .putInt("orbitdir", orbitDir)
                           .putInt("px", panelParams.x)
                           .putInt("py", panelParams.y)
                           .putInt("dx", dotParams.x)
                           .putInt("dy", dotParams.y)
-                          .putBoolean("walk", walkMode)
-                          .putFloat("walkhz", (float) walkHz)
-                          .putFloat("walkr", walkRadius)
                           .apply();
               }
 
@@ -312,13 +362,15 @@ jobs:
                   legs = 0;
                   posX = 0;
                   posY = 0;
+                  danceIdx = 0;
                   running = true;
                   toggle.setText("Стоп");
                   dotTouchable(false);
                   save();
                   int id = ++run;
                   handler.postDelayed(() -> {
-                      if (walkMode) walkLeg(id);
+                      if (mode == WALK) walkLeg(id);
+                      else if (mode == DANCE) danceLeg(id);
                       else spin(id, null);
                   }, 300);
               }
@@ -327,7 +379,7 @@ jobs:
                   if (!running) return;
                   running = false;
                   toggle.setText("Старт");
-                  if (walkMode) releaseWalk();
+                  if (mode == WALK || mode == DANCE) releaseWalk();
                   dotTouchable(true);
               }
 
@@ -348,10 +400,16 @@ jobs:
                   return (float) (cy + r * Math.sin(Math.toRadians(deg)));
               }
 
+              // режимы "Круг" и "Орбита": один палец водит по кругу вокруг центра джойстика.
+              // Быстрое вращение даёт "танец на месте", медленное: персонаж ходит большим кругом.
               private void spin(int id, GestureDescription.StrokeDescription previous) {
                   if (id != run) return;
                   if (!running && previous == null) return;
-                  float r = Math.max(1, Math.min(radius, Math.min(cx, cy)));
+                  boolean orbit = mode == ORBIT;
+                  double sp = orbit ? orbitSpeed : speed;
+                  float want = orbit ? orbitRadius : radius;
+                  double sign = orbit ? orbitDir : 1;
+                  float r = Math.max(1, Math.min(want, Math.min(cx, cy)));
                   boolean more = running;
                   double from = angle;
                   Path path = new Path();
@@ -365,17 +423,17 @@ jobs:
                   long time;
                   if (more) {
                       // один отрезок пути примерно на 0,6 секунды: меньше стыков и быстрый отклик на кнопки
-                      double sweep = Math.min(7200, 360.0 * speed * 0.6);
-                      time = Math.max(1, Math.round(sweep / 360.0 / speed * 1000));
+                      double sweep = Math.min(7200, 360.0 * sp * 0.6);
+                      time = Math.max(1, Math.round(sweep / 360.0 / sp * 1000));
                       double left = sweep;
                       double a = from;
                       while (left > 0.001) {
                           double seg = Math.min(180, left);
-                          path.arcTo(cx - r, cy - r, cx + r, cy + r, (float) a, (float) seg, false);
-                          a += seg;
+                          path.arcTo(cx - r, cy - r, cx + r, cy + r, (float) a, (float) (seg * sign), false);
+                          a += seg * sign;
                           left -= seg;
                       }
-                      angle = a % 360;
+                      angle = ((a % 360) + 360) % 360;
                   } else {
                       path.lineTo(pointX(from, r), pointY(from, r) + 1);
                       time = 1;
@@ -398,8 +456,29 @@ jobs:
                   if (!sent) stop();
               }
 
-              // режим "ходьба как у ИИ": каждая "нога" это отдельное касание из центра джойстика.
+              // одна "нога": отдельное касание из центра джойстика в сторону deg на d миллисекунд.
               // Цепочек из склеенных отрезков нет, поэтому палец не может зависнуть.
+              private boolean touchLeg(double deg, float r, long d) {
+                  float ex = pointX(deg, r);
+                  float ey = pointY(deg, r);
+                  float bx = cx + (ex - cx) * 0.7f;
+                  float by = cy + (ey - cy) * 0.7f;
+                  Path path = new Path();
+                  path.moveTo(cx, cy);
+                  path.lineTo(ex, ey);
+                  // быстрый разгон (около 60 мс), дальше палец ходит туда-сюда вдоль того же луча,
+                  // направление не меняется, а время касания растягивается до нужного
+                  int n = (int) Math.max(0, Math.min(120, Math.round((d / 60.0 - 1) / 0.3)));
+                  for (int i = 0; i < n; i++) {
+                      if (i % 2 == 0) path.lineTo(bx, by);
+                      else path.lineTo(ex, ey);
+                  }
+                  GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(path, 0, d, false);
+                  GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
+                  return dispatchGesture(gesture, null, null);
+              }
+
+              // режим "ходьба как у ИИ": ровно идёт в одну сторону, потом резко меняет направление
               private void walkLeg(int id) {
                   if (id != run || !running) return;
                   float r = Math.max(1, Math.min(walkRadius, Math.min(cx, cy)));
@@ -425,27 +504,65 @@ jobs:
                   legLeft -= d;
                   posX += Math.cos(Math.toRadians(walkAngle)) * d / 1000.0;
                   posY += Math.sin(Math.toRadians(walkAngle)) * d / 1000.0;
-
-                  float ex = pointX(walkAngle, r);
-                  float ey = pointY(walkAngle, r);
-                  float bx = cx + (ex - cx) * 0.7f;
-                  float by = cy + (ey - cy) * 0.7f;
-                  Path path = new Path();
-                  path.moveTo(cx, cy);
-                  path.lineTo(ex, ey);
-                  // быстрый разгон (около 60 мс), дальше палец ходит туда-сюда вдоль того же луча,
-                  // направление не меняется, а время касания растягивается до нужного
-                  int n = (int) Math.max(0, Math.min(120, Math.round((d / 60.0 - 1) / 0.3)));
-                  for (int i = 0; i < n; i++) {
-                      if (i % 2 == 0) path.lineTo(bx, by);
-                      else path.lineTo(ex, ey);
-                  }
-                  GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(path, 0, d, false);
-                  GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
-                  boolean sent = dispatchGesture(gesture, null, null);
+                  boolean sent = touchLeg(walkAngle, r, d);
                   // следующая нога стартует чуть раньше конца этой: новая отменяет старую без паузы
                   long wait = sent ? Math.max(50, d - 40) : 200;
                   handler.postDelayed(() -> walkLeg(id), wait);
+              }
+
+              // режим "Танец": персонаж по очереди идёт по сторонам фигуры
+              private void danceLeg(int id) {
+                  if (id != run || !running) return;
+                  float r = Math.max(1, Math.min(walkRadius, Math.min(cx, cy)));
+                  double[][] sides = shapeLegs(shape);
+                  double[] side = sides[danceIdx % sides.length];
+                  danceIdx++;
+                  long d = Math.max(MIN_LEG, Math.round(side[1] * danceMs) + LEG_OVERHEAD);
+                  boolean sent = touchLeg(side[0], r, d);
+                  long wait = sent ? Math.max(50, d - 40) : 200;
+                  handler.postDelayed(() -> danceLeg(id), wait);
+              }
+
+              // стороны фигуры: {угол в градусах, длина}. Все фигуры замкнуты, персонаж возвращается в начало.
+              private static double[][] shapeLegs(int idx) {
+                  double[][] pts;
+                  if (idx == 0) {
+                      pts = new double[][]{{0, 0}, {2, 0}, {2, 2}, {0, 2}, {0, 0}};
+                  } else if (idx == 1) {
+                      pts = new double[][]{{0, 0}, {2, 0}, {1, 1.732}, {0, 0}};
+                  } else if (idx == 2) {
+                      int[] order = {0, 2, 4, 1, 3, 0};
+                      pts = new double[order.length][2];
+                      for (int i = 0; i < order.length; i++) {
+                          double a = Math.toRadians(-90 + 72 * order[i]);
+                          pts[i][0] = 1.5 * Math.cos(a);
+                          pts[i][1] = 1.5 * Math.sin(a);
+                      }
+                  } else if (idx == 3) {
+                      int n = 12;
+                      pts = new double[n + 1][2];
+                      for (int k = 0; k <= n; k++) {
+                          double t = 2 * Math.PI * k / n;
+                          pts[k][0] = 2 * Math.cos(t);
+                          pts[k][1] = 2 * Math.sin(t) * Math.cos(t);
+                      }
+                  } else {
+                      int n = 12;
+                      pts = new double[n + 1][2];
+                      for (int k = 0; k <= n; k++) {
+                          double t = 2 * Math.PI * k / n;
+                          pts[k][0] = 16 * Math.pow(Math.sin(t), 3) / 8;
+                          pts[k][1] = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) / 8;
+                      }
+                  }
+                  double[][] sides = new double[pts.length - 1][2];
+                  for (int i = 0; i < sides.length; i++) {
+                      double dx = pts[i + 1][0] - pts[i][0];
+                      double dy = pts[i + 1][1] - pts[i][1];
+                      sides[i][0] = Math.toDegrees(Math.atan2(dy, dx));
+                      sides[i][1] = Math.hypot(dx, dy);
+                  }
+                  return sides;
               }
 
               @Override public void onAccessibilityEvent(AccessibilityEvent event) {}
